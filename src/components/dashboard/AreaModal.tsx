@@ -19,6 +19,8 @@ interface AreaModalProps {
   groups: any[];
   publishers?: any[];
   activeAssignments?: any[];
+  isProjectAdmin?: boolean;
+  writableGroupIds?: string[];
   onGroupCreated?: () => void;
   initialData?: any;
 }
@@ -31,12 +33,18 @@ export function AreaModal({
   groups,
   publishers = [],
   activeAssignments = [],
+  isProjectAdmin = true,
+  writableGroupIds = [],
   onGroupCreated, 
   initialData 
 }: AreaModalProps) {
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
 
   const isEditing = !!initialData?.id && !!initialData?.group_id;
+
+  const availableGroups = isProjectAdmin
+    ? groups
+    : groups.filter((g) => writableGroupIds.includes(g.id));
 
   // Re-initialize form state whenever the modal opens with new data
   const [areaNumber, setAreaNumber] = useState("");
@@ -68,12 +76,12 @@ export function AreaModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialData?.id]); // Only reset when opening or changing the specific area being edited
 
-  // Auto-select first group when groups load and nothing selected
+  // Auto-select first allowed group when groups load and nothing selected
   useEffect(() => {
-    if (isOpen && !groupId && groups?.length > 0) {
-      setGroupId(groups[0].id);
+    if (isOpen && !groupId && availableGroups.length > 0) {
+      setGroupId(availableGroups[0].id);
     }
-  }, [isOpen, groups?.length]); // Only depend on length to avoid infinite re-renders
+  }, [isOpen, availableGroups.length]); // Only depend on length to avoid infinite re-renders
 
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -195,20 +203,30 @@ export function AreaModal({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="groupId">Group (Daerah) <span className="text-red-500">*</span></Label>
-                <button
-                  type="button"
-                  onClick={() => setIsGroupModalOpen(true)}
-                  className="text-xs text-indigo-600 hover:text-indigo-800 font-medium"
-                >
-                  + New Group
-                </button>
+                {isProjectAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setIsGroupModalOpen(true)}
+                    className="text-xs text-indigo-600 hover:text-indigo-800 font-medium"
+                  >
+                    + New Group
+                  </button>
+                )}
               </div>
-              {groups.length === 0 ? (
+              {availableGroups.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-200 p-5 text-center gap-2">
-                  <p className="text-sm text-slate-500">No groups yet. Create a group first to assign this area.</p>
-                  <Button type="button" size="sm" onClick={() => setIsGroupModalOpen(true)}>
-                    + Create Group
-                  </Button>
+                  {isProjectAdmin ? (
+                    <>
+                      <p className="text-sm text-slate-500">No groups yet. Create a group first to assign this area.</p>
+                      <Button type="button" size="sm" onClick={() => setIsGroupModalOpen(true)}>
+                        + Create Group
+                      </Button>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-500">
+                      Anda belum memiliki izin untuk menambahkan area di group manapun pada proyek ini. Hubungi admin proyek untuk meminta akses.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <select
@@ -219,7 +237,7 @@ export function AreaModal({
                   required
                 >
                   <option value="" disabled>Select a group...</option>
-                  {groups.map(g => (
+                  {availableGroups.map(g => (
                     <option key={g.id} value={g.id}>{g.name}</option>
                   ))}
                 </select>
@@ -295,7 +313,7 @@ export function AreaModal({
             <Button type="button" variant="outline" onClick={onClose} disabled={isLoading}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isLoading || (!isEditing && groups.length === 0)} className="min-w-[120px]">
+            <Button type="submit" disabled={isLoading || (!isEditing && availableGroups.length === 0)} className="min-w-[120px]">
               {isLoading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving...</> : isEditing ? "Update Area" : "Save Area"}
             </Button>
           </DialogFooter>

@@ -1,7 +1,28 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
+
+async function isProjectOwnerOrAdmin(userId: string, projectId: string): Promise<boolean> {
+  const adminClient = createAdminClient();
+  const { data: project } = await adminClient
+    .from("projects")
+    .select("owner_id")
+    .eq("id", projectId)
+    .maybeSingle();
+
+  if (project?.owner_id === userId) return true;
+
+  const { data: adminRow } = await adminClient
+    .from("project_admins")
+    .select("id")
+    .eq("project_id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  return !!adminRow;
+}
 
 export async function createGroup(projectId: string, data: any) {
   const supabase = await createClient();
@@ -9,7 +30,12 @@ export async function createGroup(projectId: string, data: any) {
 
   if (!user) return { error: "Not authenticated" };
 
-  const { data: created, error } = await supabase.from("groups").insert({
+  if (!(await isProjectOwnerOrAdmin(user.id, projectId))) {
+    return { error: "Hanya owner atau co-owner proyek yang dapat membuat group baru." };
+  }
+
+  const adminClient = createAdminClient();
+  const { data: created, error } = await adminClient.from("groups").insert({
     project_id: projectId,
     name: data.name,
     description: data.description,
@@ -29,8 +55,16 @@ export async function createGroup(projectId: string, data: any) {
 
 export async function updateGroup(groupId: string, projectId: string, data: any) {
   const supabase = await createClient();
-  
-  const { error } = await supabase
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) return { error: "Not authenticated" };
+
+  if (!(await isProjectOwnerOrAdmin(user.id, projectId))) {
+    return { error: "Hanya owner atau co-owner proyek yang dapat mengubah group." };
+  }
+
+  const adminClient = createAdminClient();
+  const { error } = await adminClient
     .from("groups")
     .update({
       name: data.name,
@@ -49,8 +83,16 @@ export async function updateGroup(groupId: string, projectId: string, data: any)
 
 export async function deleteGroup(groupId: string, projectId: string) {
   const supabase = await createClient();
-  
-  const { error } = await supabase
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) return { error: "Not authenticated" };
+
+  if (!(await isProjectOwnerOrAdmin(user.id, projectId))) {
+    return { error: "Hanya owner atau co-owner proyek yang dapat menghapus group." };
+  }
+
+  const adminClient = createAdminClient();
+  const { error } = await adminClient
     .from("groups")
     .delete()
     .eq("id", groupId);

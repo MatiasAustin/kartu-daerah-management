@@ -1,7 +1,88 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
+
+async function checkAreaPermission(
+  userId: string,
+  projectId: string,
+  groupId: string,
+  action: "create" | "edit" | "delete"
+): Promise<{ allowed: true } | { allowed: false; error: string }> {
+  const adminClient = createAdminClient();
+
+  const { data: project } = await adminClient
+    .from("projects")
+    .select("owner_id")
+    .eq("id", projectId)
+    .maybeSingle();
+
+  if (!project) {
+    return { allowed: false, error: "Project not found." };
+  }
+
+  // Verify the group belongs to this project
+  const { data: group } = await adminClient
+    .from("groups")
+    .select("id, name, project_id")
+    .eq("id", groupId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+
+  if (!group) {
+    return { allowed: false, error: "Group tidak ditemukan pada proyek ini." };
+  }
+
+  // 1. Project Owner has full access
+  if (project.owner_id === userId) {
+    return { allowed: true };
+  }
+
+  // 2. Project Admin (Co-Owner) has full access
+  const { data: adminRow } = await adminClient
+    .from("project_admins")
+    .select("id")
+    .eq("project_id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (adminRow) {
+    return { allowed: true };
+  }
+
+  // 3. Group Manager / Permissions check
+  const { data: perm } = await adminClient
+    .from("group_permissions")
+    .select("can_create, can_edit, can_delete")
+    .eq("group_id", groupId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (perm) {
+    const allowed =
+      (action === "create" && perm.can_create) ||
+      (action === "edit" && perm.can_edit) ||
+      (action === "delete" && perm.can_delete);
+    if (allowed) return { allowed: true };
+  } else {
+    // Fallback: if listed in group_managers without an explicit group_permissions row
+    const { data: managerRow } = await adminClient
+      .from("group_managers")
+      .select("id")
+      .eq("group_id", groupId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (managerRow) return { allowed: true };
+  }
+
+  const actionLabel =
+    action === "create" ? "menambahkan" : action === "edit" ? "mengubah" : "menghapus";
+  return {
+    allowed: false,
+    error: `Anda tidak memiliki izin untuk ${actionLabel} area di group "${group.name}". Pilih group yang Anda kelola atau minta admin proyek memberi akses.`,
+  };
+}
 
 export async function createArea(
   projectId: string,
@@ -14,6 +95,13 @@ export async function createArea(
   if (!user) {
     return { error: "Not authenticated" };
   }
+
+  const permCheck = await checkAreaPermission(user.id, projectId, groupId, "create");
+  if (!permCheck.allowed) {
+    return { error: permCheck.error };
+  }
+
+  const adminClient = createAdminClient();
 
   // 1. Resolve Location Name (Reverse Geocoding)
   let resolvedName = data.name;
@@ -35,7 +123,7 @@ export async function createArea(
   if (!resolvedName) resolvedName = "New Area";
 
   // 2. Resolve Unique Name
-  const { data: existingNames } = await supabase
+  const { data: existingNames } = await adminClient
     .from("areas")
     .select("name")
     .eq("project_id", projectId)
@@ -53,7 +141,7 @@ export async function createArea(
   // 3. Auto-Numbering (Slot Recycling)
   let areaNumber = data.area_number;
   if (!areaNumber) {
-    const { data: areasData } = await supabase
+    const { data: areasData } = await adminClient
       .from("areas")
       .select("area_number")
       .eq("project_id", projectId);
@@ -78,7 +166,7 @@ export async function createArea(
 
   // Expecting data.geometry to be a valid GeoJSON Polygon/MultiPolygon
   // We use PostGIS ST_GeomFromGeoJSON for insertion.
-  const { data: created, error } = await supabase.from("areas").insert({
+  const { data: created, error } = await adminClient.from("areas").insert({
     project_id: projectId,
     group_id: groupId,
     area_number: areaNumber,
@@ -101,6 +189,34 @@ export async function createArea(
 
 export async function updateArea(areaId: string, projectId: string, data: any) {
   const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { error: "Not authenticated" };
+  }
+
+  const adminClient = createAdminClient();
+  const { data: existingArea } = await adminClient
+    .from("areas")
+    .select("group_id, project_id")
+    .eq("id", areaId)
+    .maybeSingle();
+
+  if (!existingArea) {
+    return { error: "Area not found." };
+  }
+
+  const permCheck = await checkAreaPermission(user.id, existingArea.project_id, existingArea.group_id, "edit");
+  if (!permCheck.allowed) {
+    return { error: permCheck.error };
+  }
+
+  if (data.group_id && data.group_id !== existingArea.group_id) {
+    const targetPermCheck = await checkAreaPermission(user.id, existingArea.project_id, data.group_id, "create");
+    if (!targetPermCheck.allowed) {
+      return { error: targetPermCheck.error };
+    }
+  }
   
   const updatePayload: any = {};
   if (data.name) updatePayload.name = data.name;
@@ -114,7 +230,7 @@ export async function updateArea(areaId: string, projectId: string, data: any) {
   if (data.stroke_weight !== undefined) updatePayload.stroke_weight = data.stroke_weight;
   if (data.dash_array !== undefined) updatePayload.dash_array = data.dash_array;
 
-  const { error } = await supabase
+  const { error } = await adminClient
     .from("areas")
     .update(updatePayload)
     .eq("id", areaId);
@@ -129,8 +245,29 @@ export async function updateArea(areaId: string, projectId: string, data: any) {
 
 export async function deleteArea(areaId: string, projectId: string) {
   const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { error: "Not authenticated" };
+  }
+
+  const adminClient = createAdminClient();
+  const { data: existingArea } = await adminClient
+    .from("areas")
+    .select("group_id, project_id")
+    .eq("id", areaId)
+    .maybeSingle();
+
+  if (!existingArea) {
+    return { error: "Area not found." };
+  }
+
+  const permCheck = await checkAreaPermission(user.id, existingArea.project_id, existingArea.group_id, "delete");
+  if (!permCheck.allowed) {
+    return { error: permCheck.error };
+  }
   
-  const { error } = await supabase
+  const { error } = await adminClient
     .from("areas")
     .delete()
     .eq("id", areaId);

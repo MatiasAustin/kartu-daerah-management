@@ -39,7 +39,9 @@ export function ProjectWorkspace({
   initialAreas, 
   initialReferences,
   publishers = [],
-  activeAssignments = [] 
+  activeAssignments = [],
+  isProjectAdmin = true,
+  writableGroupIds = [],
 }: any) {
   const [areas, setAreas] = useState(initialAreas);
   const [groups, setGroups] = useState(initialGroups);
@@ -718,6 +720,10 @@ export function ProjectWorkspace({
         }}
         projectId={project.id}
         groups={groups}
+        publishers={publishers}
+        activeAssignments={activeAssignments}
+        isProjectAdmin={isProjectAdmin}
+        writableGroupIds={writableGroupIds}
         initialData={areaFormData}
         onGroupCreated={async () => {
           await refreshGroups();

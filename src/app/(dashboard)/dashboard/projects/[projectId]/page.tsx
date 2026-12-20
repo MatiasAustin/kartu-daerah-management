@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { ProjectWorkspace } from "@/components/dashboard/ProjectWorkspace";
 import { redirect } from "next/navigation";
 
@@ -89,6 +90,51 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
     .select("area_id, publisher_id")
     .eq("is_active", true);
 
+  // Determine user's project role and writable groups
+  const adminClient = createAdminClient();
+  let isProjectAdmin = project.owner_id === user.id;
+
+  if (!isProjectAdmin) {
+    const { data: adminRow } = await adminClient
+      .from("project_admins")
+      .select("id")
+      .eq("project_id", projectId)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    isProjectAdmin = !!adminRow;
+  }
+
+  let writableGroupIds: string[] = [];
+  if (isProjectAdmin) {
+    writableGroupIds = (groups || []).map((g: any) => g.id);
+  } else {
+    const projectGroupIds = (groups || []).map((g: any) => g.id);
+    if (projectGroupIds.length > 0) {
+      const { data: perms } = await adminClient
+        .from("group_permissions")
+        .select("group_id, can_create, can_edit")
+        .eq("user_id", user.id)
+        .in("group_id", projectGroupIds);
+
+      const { data: mgrs } = await adminClient
+        .from("group_managers")
+        .select("group_id")
+        .eq("user_id", user.id)
+        .in("group_id", projectGroupIds);
+
+      const permMap = new Map((perms || []).map((p: any) => [p.group_id, p]));
+      const allowedSet = new Set<string>();
+
+      for (const p of perms || []) {
+        if (p.can_create || p.can_edit) allowedSet.add(p.group_id);
+      }
+      for (const m of mgrs || []) {
+        if (!permMap.has(m.group_id)) allowedSet.add(m.group_id);
+      }
+      writableGroupIds = Array.from(allowedSet);
+    }
+  }
+
   return (
     <div className="flex h-full w-full">
       <ProjectWorkspace 
@@ -98,6 +144,8 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
         initialReferences={parsedReferences}
         publishers={publishers || []}
         activeAssignments={assignments || []}
+        isProjectAdmin={isProjectAdmin}
+        writableGroupIds={writableGroupIds}
       />
     </div>
   );
